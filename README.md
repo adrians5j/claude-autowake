@@ -103,7 +103,18 @@ pmset -g sched
 ./menubar/build.sh --uninstall  # remove it
 ```
 
-Usage numbers come from the same endpoint Claude Code's `/usage` reads, authenticated with the Claude Code login stored in your Keychain. If the token has expired, run `claude` once to refresh it. Usage refreshes every 5 minutes and when you open the menu; local state refreshes every 30 seconds. Requires Xcode command line tools (`swiftc`).
+Usage numbers come from Claude Code's status line. Claude Code passes its status line command a JSON blob that includes your 5-hour and 7-day usage, and `menubar/statusline-tap.sh` saves a copy for the app. That needs no network and has no rate limit. `--install` copies the script to `~/.claude-autowake/bin/`; you point Claude Code at it once in `~/.claude/settings.json`:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "~/.claude-autowake/bin/statusline-tap.sh"
+}
+```
+
+If you already have a status line command, pass it as an argument and the tap hands the JSON on to it: `"~/.claude-autowake/bin/statusline-tap.sh ~/my-statusline.sh"`.
+
+The file only updates while a Claude Code session is open. When it's more than 15 minutes old, the app falls back to the usage endpoint behind `/usage`, using the Claude Code login in your Keychain. That endpoint rate-limits hard (HTTP 429, sometimes for an hour), so without the tap expect gaps. A reading older than 15 minutes shows in grey with a `~`. Requires Xcode command line tools (`swiftc`).
 
 ## Uninstall
 

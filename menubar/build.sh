@@ -64,6 +64,11 @@ uninstall >/dev/null
 mkdir -p "$HOME/Applications"
 cp -R "$APP" "$INSTALL_APP"
 
+# The status line tap feeds the app live usage numbers without hitting the rate-limited API.
+mkdir -p "$HOME/.claude-autowake/bin"
+cp "$DIR/statusline-tap.sh" "$HOME/.claude-autowake/bin/statusline-tap.sh"
+chmod +x "$HOME/.claude-autowake/bin/statusline-tap.sh"
+
 cat > "$LOGIN_PLIST" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

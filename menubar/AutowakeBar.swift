@@ -38,7 +38,7 @@ func run(_ path: String, _ args: [String]) -> (status: Int32, out: String) {
     return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 
-// MARK: - Usage API
+// MARK: - Usage (status line file first, API as fallback)
 
 struct UsageWindow {
     let utilization: Double
@@ -49,7 +49,37 @@ struct Usage {
     let fiveHour: UsageWindow?
     let sevenDay: UsageWindow?
     let fetchedAt: Date
+    var fromStatusLine = false
 }
+
+/// Claude Code hands its status line command a JSON blob that includes `rate_limits`.
+/// statusline-tap.sh (or TIDE's own tap) saves it here; reading it needs no network.
+let statusLineFiles = [
+    "\(home)/.claude-autowake/statusline.json",
+    "\(home)/.config/tide/usage.json",
+]
+
+func statusLineWindow(_ obj: Any?) -> UsageWindow? {
+    guard let d = obj as? [String: Any], let pct = (d["used_percentage"] as? NSNumber)?.doubleValue else { return nil }
+    let reset = (d["resets_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+    return UsageWindow(utilization: pct, resetsAt: reset)
+}
+
+/// The newest status line snapshot with rate limits, dated by when it was written.
+func readStatusLineUsage() -> Usage? {
+    let fm = FileManager.default
+    return statusLineFiles.compactMap { path -> Usage? in
+        guard let mtime = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+              let data = fm.contents(atPath: path),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let limits = json["rate_limits"] as? [String: Any]
+        else { return nil }
+        let five = statusLineWindow(limits["five_hour"]), seven = statusLineWindow(limits["seven_day"])
+        guard five != nil || seven != nil else { return nil }
+        return Usage(fiveHour: five, sevenDay: seven, fetchedAt: mtime, fromStatusLine: true)
+    }.max { $0.fetchedAt < $1.fetchedAt }
+}
+
 
 enum UsageError: Error {
     case noToken
@@ -783,26 +813,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func refreshLocal() {
         DispatchQueue.global().async {
             let s = readLocalState()
+            let fromFile = readStatusLineUsage()
             DispatchQueue.main.async {
                 self.local = s
+                if let f = fromFile { self.adoptUsage(f) }
                 self.render()
             }
         }
     }
 
+    /// Keeps whichever reading is newest, from the status line file or the API.
+    func adoptUsage(_ u: Usage) {
+        guard u.fetchedAt > (usage?.fetchedAt ?? .distantPast) else { return }
+        usage = u
+        statsModel.setUsage(u)
+        // A fresh reading makes an old API error irrelevant.
+        if !usageIsStale { usageError = nil }
+    }
+
     /// Fetches usage unless the server told us to back off or the last try was too recent.
     func refreshUsage(ifOlderThan minAge: TimeInterval = 0) {
         let now = Date()
+        // Claude Code's status line keeps us current while a session runs; the API is only a fallback.
+        if let u = usage, u.fromStatusLine, !usageIsStale { return }
         guard now >= rateLimitedUntil, now.timeIntervalSince(lastUsageAttempt) >= minAge else { render(); return }
         lastUsageAttempt = now
         fetchUsage { result in
             DispatchQueue.main.async {
                 switch result {
                 case .success(let u):
-                    self.usage = u
                     self.usageError = nil
                     self.rateLimitBackoff = 0
-                    self.statsModel.setUsage(u)
+                    self.adoptUsage(u)
                 case .failure(let e):
                     self.usageError = e
                     if case .rateLimited(let retryAfter) = e {
@@ -927,7 +969,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let updated = usageIsStale
                 ? info("Last updated \(relative(u.fetchedAt)), numbers may be out of date",
                        symbol: "clock.badge.exclamationmark", color: .systemOrange)
-                : info("Updated \(relative(u.fetchedAt))")
+                : info("Updated \(relative(u.fetchedAt))\(u.fromStatusLine ? " via Claude Code" : "")")
             if !usageIsStale { updated.indentationLevel = 1 }
             menu.addItem(updated)
         } else if usageError == nil {
